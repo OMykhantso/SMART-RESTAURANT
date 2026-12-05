@@ -1,4 +1,5 @@
 import { cartTotal } from './cart.js';
+import type { DishDto } from './api.js';
 import type { CartLine } from './store.js';
 
 /** Копійки → «1 234 ₴» (або «1 234,50 ₴», якщо є копійки). */
@@ -81,4 +82,35 @@ export function parseCard(raw: string): { number: string; expMonth: number; expY
   if (expMonth < 1 || expMonth > 12) return null;
   const expYear = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
   return { number, expMonth, expYear, cvc: m[4] };
+}
+
+/** Підпис до фото страви в меню (ліміт підпису Telegram — 1024 символи). */
+export function dishCaption(d: DishDto, index: number, total: number, inCart: number): string {
+  const badges = [
+    d.isChefChoice && '👨‍🍳 вибір шефа',
+    d.isHit && '🔥 хіт',
+    d.isVegetarian && '🌱 вегетаріанське',
+    d.isSpicy && '🌶 гостре',
+  ].filter(Boolean);
+  const facts = [
+    d.weightGrams && `${d.weightGrams} г`,
+    d.calories && `${d.calories} ккал`,
+    `⏱ ${d.prepTimeMin} хв`,
+    d.avgRating && `⭐ ${d.avgRating.toFixed(1)} (${d.reviewsCount})`,
+  ].filter(Boolean);
+  const desc = d.description.length > 600 ? `${d.description.slice(0, 597)}…` : d.description;
+  return [
+    `<b>${esc(d.name)}</b>`,
+    badges.length ? badges.join(' · ') : null,
+    '',
+    esc(desc),
+    '',
+    facts.join(' · '),
+    `<b>${money(d.price)}</b>${d.isAvailable ? '' : ' — 🚫 зараз недоступна'}`,
+    inCart ? `🛒 У кошику: ${inCart}` : null,
+    '',
+    `<i>${index + 1} з ${total}</i>`,
+  ]
+    .filter((x) => x !== null)
+    .join('\n');
 }

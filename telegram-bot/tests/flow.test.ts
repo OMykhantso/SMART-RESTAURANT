@@ -97,7 +97,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     });
   const buttons = (cs: Call[]) =>
     cs.flatMap((c) => (c.payload.reply_markup?.inline_keyboard ?? []).flat()) as Array<{ text: string; callback_data: string }>;
-  const texts = (cs: Call[]) => cs.map((c) => c.payload.text ?? '').join('\n---\n');
+  const texts = (cs: Call[]) => cs.map((c) => c.payload.text ?? c.payload.caption ?? '').join('\n---\n');
 
   beforeAll(async () => {
     await bot.init();
@@ -113,7 +113,12 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     expect(cat).toBeDefined();
 
     const dishes = await press(cat.callback_data);
-    const add = buttons(dishes).find((b) => b.callback_data.startsWith('add:'))!;
+    // страва показується карткою з фото, описом і ціною
+    const photo = dishes.find((c) => c.method === 'sendPhoto')!;
+    expect(photo.payload.photo).toMatch(/^https:\/\//);
+    expect(photo.payload.caption).toMatch(/₴/);
+    expect(buttons(dishes).some((b) => b.callback_data.startsWith('dc:'))).toBe(true);
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('dp:'))!;
     expect(add).toBeDefined();
     // мінімальна сума для району — 300–350 ₴, тож додаємо кілька порцій
     for (let i = 0; i < 4; i++) await press(add.callback_data);
@@ -193,7 +198,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     // новий кошик і швидке оформлення тим самим шляхом
     const menu = await text('🍽 Меню');
     const dishes = await press(buttons(menu).find((b) => b.callback_data.startsWith('cat:'))!.callback_data);
-    const add = buttons(dishes).find((b) => b.callback_data.startsWith('add:'))!;
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('dp:'))!;
     for (let i = 0; i < 4; i++) await press(add.callback_data);
     await press('checkout');
     await send({
@@ -231,7 +236,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
   it('скасовує неоплачене замовлення, якщо клієнт передумав', async () => {
     const menu = await text('🍽 Меню');
     const dishes = await press(buttons(menu).find((b) => b.callback_data.startsWith('cat:'))!.callback_data);
-    const add = buttons(dishes).find((b) => b.callback_data.startsWith('add:'))!;
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('dp:'))!;
     for (let i = 0; i < 4; i++) await press(add.callback_data);
     await press('checkout');
     await press('zone:1');
