@@ -16,3 +16,4 @@
 14. TanStack Query. Documentation [Електронний ресурс]. – Режим доступу: https://tanstack.com/query/latest
 15. React Navigation. Documentation [Електронний ресурс]. – Режим доступу: https://reactnavigation.org/docs/getting-started
 16. Playwright. Documentation [Електронний ресурс]. – Режим доступу: https://playwright.dev/docs/intro
+17. grammY. The Telegram Bot Framework [Електронний ресурс]. – Режим доступу: https://grammy.dev
