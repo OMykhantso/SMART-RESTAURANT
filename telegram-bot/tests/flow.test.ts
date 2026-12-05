@@ -3,7 +3,7 @@
  * з емуляцією Telegram: бот отримує оновлення, а його виклики Telegram API записуються.
  * Якщо бекенд не запущено, тест пропускається.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Update } from 'grammy/types';
 import { SmartRestaurantApi } from '../src/api.js';
 import { createBot } from '../src/bot.js';
@@ -25,15 +25,20 @@ interface Call {
   payload: Record<string, any>;
 }
 
+// токени персоналу кешуються: вхід обмежено 20 спробами на хвилину з однієї адреси
+const staffTokens = new Map<string, string>();
 async function staffCall(base: string, path: string, method: string, email: string, password: string, body?: unknown) {
-  const login = await fetch(`${R}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  }).then((r) => r.json());
+  if (!staffTokens.has(email)) {
+    const login = await fetch(`${R}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    }).then((r) => r.json());
+    staffTokens.set(email, login.accessToken);
+  }
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.accessToken}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffTokens.get(email)}` },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json();
@@ -111,6 +116,12 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     cs.flatMap((c) => (c.payload.reply_markup?.inline_keyboard ?? []).flat()) as Array<{ text: string; callback_data: string }>;
   const texts = (cs: Call[]) => cs.map((c) => c.payload.text ?? c.payload.caption ?? '').join('\n---\n');
 
+  // замовлення, створені тестами: після прогону скасовуємо незавершені, щоб не займати курʼєрів у демо-базі
+  const created: number[] = [];
+  afterAll(async () => {
+    for (const id of created) await admin.staff.cancel(id).catch(() => undefined);
+  });
+
   beforeAll(async () => {
     await bot.init();
   });
@@ -168,6 +179,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     const m = texts(done).match(/Замовлення №(\d+) прийнято/);
     expect(m).not.toBeNull();
     orderId = Number(m![1]);
+    created.push(orderId);
     expect(store.user(USER.id).cart).toEqual([]);
     expect(store.user(USER.id).tracked[String(orderId)]).toBe('CONFIRMED');
   });
@@ -186,11 +198,17 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     await staffCall(R, `/orders/${orderId}/status`, 'PATCH', 'kitchen@smartrest.ua', 'Kitchen123!', { status: 'READY' });
     expect(await notify()).toContain('готове');
 
-    await staffCall(D, `/courier/orders/${orderId}/accept`, 'POST', 'courier2@smartrest.ua', 'Courier123!');
-    await staffCall(D, `/courier/orders/${orderId}/pickup`, 'POST', 'courier2@smartrest.ua', 'Courier123!');
+    // вільніший із двох демо-курʼєрів (у кожного може бути не більше двох активних доставок)
+    const loads = await staffCall(D, '/courier/couriers', 'GET', 'admin@smartrest.ua', 'Admin123!');
+    const seededNames: Record<string, string> = { 'courier@smartrest.ua': 'Тарас Гуменюк', 'courier2@smartrest.ua': 'Віктор Савчук' };
+    const seeded = Object.keys(seededNames);
+    const busy = (email: string) => loads.find((c: any) => seededNames[email] === c.name)?.active ?? 0;
+    const courierEmail = seeded.sort((a, b) => busy(a) - busy(b))[0];
+    await staffCall(D, `/courier/orders/${orderId}/accept`, 'POST', courierEmail, 'Courier123!');
+    await staffCall(D, `/courier/orders/${orderId}/pickup`, 'POST', courierEmail, 'Courier123!');
     expect(await notify()).toContain('Курʼєр уже в дорозі');
 
-    await staffCall(D, `/courier/orders/${orderId}/delivered`, 'POST', 'courier2@smartrest.ua', 'Courier123!', {});
+    await staffCall(D, `/courier/orders/${orderId}/delivered`, 'POST', courierEmail, 'Courier123!', {});
     expect(await notify()).toContain('доставлено');
     expect(store.user(USER.id).tracked).toEqual({}); // завершене замовлення більше не відстежується
   });
@@ -225,6 +243,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     const m = texts(askCard).match(/Оплата замовлення №(\d+)/);
     expect(m).not.toBeNull();
     const id = Number(m![1]);
+    created.push(id);
     expect(store.user(USER.id).tracked[String(id)]).toBe('NEW');
 
     // повідомлення з карткою бот видаляє з чату
@@ -258,6 +277,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     await text('0671234567');
     const askCard = await press('confirm:CARD');
     const id = Number(texts(askCard).match(/Оплата замовлення №(\d+)/)![1]);
+    created.push(id);
     expect(texts(await press('abort'))).toContain(`Замовлення №${id} скасовано`);
     expect((await api.order(USER, id)).status).toBe('CANCELLED');
   });
@@ -298,6 +318,7 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     await text('0671234567');
     const done = await press('confirm:CASH');
     const id = Number(texts(done).match(/Замовлення №(\d+) прийнято/)![1]);
+    created.push(id);
     calls.length = 0;
     expect(await pollNewOrders(bot.api, admin, store)).toBe(1);
     expect(texts(calls)).toContain(`№${id}`);
