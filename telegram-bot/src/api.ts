@@ -247,6 +247,6 @@ export interface OrderDto {
   total: number;
   etaMinutes: number | null;
   items: Array<{ name: string; quantity: number }>;
-  delivery: { addressLine: string; zone: { name: string }; courier: { name: string } | null; etaAt: string | null } | null;
+  delivery: { addressLine: string; phone: string; zone: { name: string }; courier: { name: string } | null; etaAt: string | null } | null;
   actions?: { canCancel?: boolean };
 }

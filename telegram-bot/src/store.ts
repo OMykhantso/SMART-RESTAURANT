@@ -39,6 +39,12 @@ export interface UserState {
 
 interface Data {
   users: Record<string, UserState>;
+  meta?: Meta;
+}
+
+/** Службові дані бота: замовлення, про які адміністраторів уже сповіщено. */
+export interface Meta {
+  adminSeen?: number[];
 }
 
 /**
@@ -58,6 +64,11 @@ export class Store {
     const key = String(id);
     this.data.users[key] ??= { cart: [], tracked: {} };
     return this.data.users[key];
+  }
+
+  meta(): Meta {
+    this.data.meta ??= {};
+    return this.data.meta;
   }
 
   /** Користувачі, у яких є замовлення в роботі. */

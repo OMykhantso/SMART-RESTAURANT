@@ -39,13 +39,14 @@ export async function pollOnce(tg: Api, api: SmartRestaurantApi, store: Store): 
   return sent;
 }
 
-export function startNotifier(tg: Api, api: SmartRestaurantApi, store: Store, intervalSec: number) {
+export function startNotifier(tg: Api, api: SmartRestaurantApi, store: Store, intervalSec: number, extra?: () => Promise<unknown>) {
   let running = false;
   const timer = setInterval(async () => {
     if (running) return;
     running = true;
     try {
       await pollOnce(tg, api, store);
+      if (extra) await extra().catch((e) => console.error('Перевірка нових замовлень для адмінів:', e instanceof Error ? e.message : e));
     } finally {
       running = false;
     }

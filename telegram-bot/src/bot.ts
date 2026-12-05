@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Bot, GrammyError, InlineKeyboard, Keyboard, type Context } from 'grammy';
+import { ADMIN_BUTTON, registerAdmin, type AdminConfig } from './admin.js';
 import { ApiError, type DishDto, type SmartRestaurantApi, type TgUser } from './api.js';
 import { addToCart, cartCount, cartTotal, decrease, toOrderItems } from './cart.js';
 import { cartText, dishCaption, esc, FINAL_STATUSES, money, normalizePhone, orderText, parseCard, STATUS_EMOJI } from './format.js';
@@ -15,8 +16,26 @@ const BTN = {
 const mainKeyboard = new Keyboard().text(BTN.menu).text(BTN.cart).row().text(BTN.orders).text(BTN.info).resized();
 const HTML = { parse_mode: 'HTML' as const };
 
-export function createBot(token: string, api: SmartRestaurantApi, store: Store, botConfig?: ConstructorParameters<typeof Bot>[1]) {
+export function createBot(
+  token: string,
+  api: SmartRestaurantApi,
+  store: Store,
+  botConfig?: ConstructorParameters<typeof Bot>[1],
+  admin?: AdminConfig,
+) {
   const bot = new Bot(token, botConfig);
+  const adminKeyboard = new Keyboard()
+    .text(BTN.menu)
+    .text(BTN.cart)
+    .row()
+    .text(BTN.orders)
+    .text(BTN.info)
+    .row()
+    .text(ADMIN_BUTTON)
+    .resized();
+  /** Адміністратори бачать у головному меню ще й кнопку адмінки. */
+  const kbFor = (ctx: Context) => (ctx.from && admin?.ids.has(ctx.from.id) ? adminKeyboard : mainKeyboard);
+  if (admin) registerAdmin(bot, admin);
 
   const tgUser = (ctx: Context): TgUser => ctx.from as TgUser;
   const state = (ctx: Context): UserState => store.user(ctx.from!.id);
@@ -30,7 +49,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       `Вітаємо в <b>SMART RESTAURANT</b>, ${esc(ctx.from?.first_name ?? 'гостю')}! 👋\n\n` +
         'Тут можна переглянути меню, зібрати кошик і замовити доставку додому. ' +
         'Статус замовлення бот надсилатиме сам: прийнято, готується, курʼєр у дорозі, доставлено.',
-      { ...HTML, reply_markup: mainKeyboard },
+      { ...HTML, reply_markup: kbFor(ctx) },
     );
   });
 
@@ -313,7 +332,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       kb.text('💳 Карткою онлайн', 'confirm:CARD').text('💵 Готівкою курʼєру', 'confirm:CASH').row();
     } else lines.push('', `⚠️ ${esc(q.reason ?? 'Замовлення зараз неможливе')}`, 'Додайте страви в кошику або змініть район.');
     kb.text('🛒 Змінити кошик', 'cart').text('❌ Скасувати', 'abort');
-    await ctx.reply('Майже готово 👌', { reply_markup: mainKeyboard });
+    await ctx.reply('Майже готово 👌', { reply_markup: kbFor(ctx) });
     await ctx.reply(lines.join('\n'), { ...HTML, reply_markup: kb });
   }
 
@@ -340,7 +359,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       await ctx.reply(
         `🎉 <b>Замовлення №${order.id} прийнято!</b>\nДо сплати ${money(order.total)} готівкою курʼєру.\n\n` +
           'Кухня вже бачить ваше замовлення. Я напишу, коли статус зміниться.',
-        { ...HTML, reply_markup: mainKeyboard },
+        { ...HTML, reply_markup: kbFor(ctx) },
       );
       return;
     }
@@ -426,7 +445,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     await ctx.reply(
       `✅ <b>Оплачено ${money(p.amount)}</b> карткою ${esc(p.cardBrand ?? '')} •••• ${esc(p.cardLast4 ?? '')}\n\n` +
         `🎉 Замовлення №${orderId} передано на кухню. Я напишу, коли статус зміниться.`,
-      { ...HTML, reply_markup: mainKeyboard },
+      { ...HTML, reply_markup: kbFor(ctx) },
     );
   }
 
@@ -445,11 +464,11 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       await api.cancel(tgUser(ctx), orderId).catch(() => undefined);
       delete u.tracked[String(orderId)];
       store.save();
-      await ctx.reply(`Замовлення №${orderId} скасовано, оплату не списано.`, { reply_markup: mainKeyboard });
+      await ctx.reply(`Замовлення №${orderId} скасовано, оплату не списано.`, { reply_markup: kbFor(ctx) });
       return;
     }
     store.save();
-    await ctx.reply('Оформлення скасовано. Кошик збережено.', { reply_markup: mainKeyboard });
+    await ctx.reply('Оформлення скасовано. Кошик збережено.', { reply_markup: kbFor(ctx) });
   }
 
   // текстові відповіді на кроках оформлення
@@ -458,7 +477,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     const c = u.checkout;
     const text = ctx.message.text.trim();
     if (!c) {
-      await ctx.reply('Скористайтеся кнопками меню 👇', { reply_markup: mainKeyboard });
+      await ctx.reply('Скористайтеся кнопками меню 👇', { reply_markup: kbFor(ctx) });
       return;
     }
     switch (c.step) {
@@ -506,7 +525,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
   async function showOrders(ctx: Context) {
     const list = await api.myOrders(tgUser(ctx));
     if (!list.length) {
-      await ctx.reply('У вас ще немає замовлень. Почніть з меню 🍽', { reply_markup: mainKeyboard });
+      await ctx.reply('У вас ще немає замовлень. Почніть з меню 🍽', { reply_markup: kbFor(ctx) });
       return;
     }
     const u = state(ctx);

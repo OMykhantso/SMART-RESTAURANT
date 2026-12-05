@@ -8,6 +8,7 @@ import type { Update } from 'grammy/types';
 import { SmartRestaurantApi } from '../src/api.js';
 import { createBot } from '../src/bot.js';
 import { pollOnce } from '../src/notifier.js';
+import { pollNewOrders, StaffClient, type AdminConfig } from '../src/admin.js';
 import { Store } from '../src/store.js';
 
 const R = process.env.RESTAURANT_API_URL ?? 'http://localhost:4000/api';
@@ -43,19 +44,30 @@ async function staffCall(base: string, path: string, method: string, email: stri
 describe.skipIf(!up)('Telegram-бот: повний цикл доставки на справжньому бекенді', () => {
   const store = new Store(null);
   const api = new SmartRestaurantApi({ restaurant: R, delivery: D }, store);
-  const bot = createBot('123:TEST', api, store, {
-    botInfo: {
-      id: 1,
-      is_bot: true,
-      first_name: 'SmartRestaurantBot',
-      username: 'smart_restaurant_test_bot',
-      can_join_groups: false,
-      can_read_all_group_messages: false,
-      supports_inline_queries: false,
-      can_connect_to_business: false,
-      has_main_web_app: false,
-    } as any,
-  });
+  // цей тестовий користувач Telegram — адміністратор ресторану
+  const admin: AdminConfig = {
+    ids: new Set([USER.id]),
+    staff: new StaffClient({ restaurant: R, delivery: D }, 'admin@smartrest.ua', 'Admin123!'),
+  };
+  const bot = createBot(
+    '123:TEST',
+    api,
+    store,
+    {
+      botInfo: {
+        id: 1,
+        is_bot: true,
+        first_name: 'SmartRestaurantBot',
+        username: 'smart_restaurant_test_bot',
+        can_join_groups: false,
+        can_read_all_group_messages: false,
+        supports_inline_queries: false,
+        can_connect_to_business: false,
+        has_main_web_app: false,
+      } as any,
+    },
+    admin,
+  );
   const calls: Call[] = [];
   let msgId = 100;
   let updateId = 1;
@@ -248,5 +260,67 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     const id = Number(texts(askCard).match(/Оплата замовлення №(\d+)/)![1]);
     expect(texts(await press('abort'))).toContain(`Замовлення №${id} скасовано`);
     expect((await api.order(USER, id)).status).toBe('CANCELLED');
+  });
+
+  it('адмінка: закрита для звичайних користувачів', async () => {
+    const OTHER = { id: USER.id + 1, is_bot: false, first_name: 'Гість' };
+    const res = await send({
+      message: {
+        message_id: ++msgId,
+        date: 0,
+        chat: { id: OTHER.id, type: 'private', first_name: 'Гість' },
+        from: OTHER,
+        text: '/admin',
+        entities: [{ type: 'bot_command', offset: 0, length: 6 }],
+      } as any,
+    });
+    expect(texts(res)).toContain('лише адміністраторам');
+  });
+
+  it('адмінка: статистика, доставки з призначенням курʼєра, стоп-лист', async () => {
+    const panel = await text('/admin');
+    expect(buttons(panel).map((b) => b.callback_data)).toEqual(['ad:today', 'ad:orders', 'ad:stop']);
+
+    expect(texts(await press('ad:today'))).toContain('Виручка');
+
+    // нове замовлення від клієнта → адміністратор отримує сповіщення
+    calls.length = 0;
+    await pollNewOrders(bot.api, admin, store); // перший прохід лише запамʼятовує наявні
+    const menu = await text('🍽 Меню');
+    const dishes = await press(buttons(menu).find((b) => b.callback_data.startsWith('cat:'))!.callback_data);
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('dp:'))!;
+    for (let i = 0; i < 4; i++) await press(add.callback_data);
+    await press('checkout');
+    await press('zone:1');
+    await text('вул. Інститутська');
+    await text('7');
+    await press('skip_apt');
+    await text('0671234567');
+    const done = await press('confirm:CASH');
+    const id = Number(texts(done).match(/Замовлення №(\d+) прийнято/)![1]);
+    calls.length = 0;
+    expect(await pollNewOrders(bot.api, admin, store)).toBe(1);
+    expect(texts(calls)).toContain(`№${id}`);
+    expect(texts(calls)).toContain('Нове замовлення');
+
+    const list = await press('ad:orders');
+    expect(buttons(list).some((b) => b.callback_data === `ad:o:${id}`)).toBe(true);
+    const card = await press(`ad:o:${id}`);
+    expect(texts(card)).toContain('+380671234567');
+    const couriers = await press(`ad:as:${id}`);
+    const pick = buttons(couriers).find((b) => b.callback_data.startsWith(`ad:ac:${id}:`))!;
+    const assigned = await press(pick.callback_data);
+    expect(texts(assigned)).toContain('Курʼєр');
+
+    // стоп-лист: вимикаємо страву й повертаємо назад
+    const cats = await press('ad:stop');
+    const cat = buttons(cats).find((b) => b.callback_data.startsWith('ad:sc:'))!;
+    const stop = await press(cat.callback_data);
+    const toggle = buttons(stop).find((b) => b.callback_data.endsWith(':0'))!;
+    const dishId = Number(toggle.callback_data.split(':')[3]);
+    await press(toggle.callback_data);
+    expect((await api.dish(dishId)).isAvailable).toBe(false);
+    await press(toggle.callback_data.replace(/:0$/, ':1'));
+    expect((await api.dish(dishId)).isAvailable).toBe(true);
   });
 });
