@@ -21,12 +21,7 @@ def block(title, rel, a, b):
 out = ("### Додаток А. Фрагменти програмного коду\n\nНаведено найважливіші фрагменти власної реалізації, які характеризують "
        "архітектуру, бізнес-логіку та компоненти підвищеної складності. Повний код — у Git-репозиторії проєкту.\n\n")
 out += block('А.1 – Автомати станів замовлення в залі та доставки', 'lib/stateMachine.ts', 37, 92)
-out += block('А.2 – Перевірка допустимості переходу та прав актора', 'lib/stateMachine.ts', 134, 158)
-out += block('А.3 – Декларативний маршрут: автентифікація, RBAC, валідація zod і реєстр для OpenAPI', 'lib/router.ts', 49, 89)
-out += block('А.4 – Штрафна функція вибору столика (booking engine)', 'modules/booking/engine.ts', 75, 141)
-out += block('А.5 – Ідемпотентна оплата карткою через sandbox-шлюз', 'modules/payments/payments.service.ts', 123, 175)
-out += block('А.6 – Шина подій між Restaurant API і Delivery API (PostgreSQL LISTEN/NOTIFY)', 'lib/bus.ts', 32, 83)
-out += block('А.7 – Визначення зони доставки за геолокацією', 'delivery/geo.ts', 25, 58)
+out += block('А.2 – Штрафна функція вибору столика (booking engine)', 'modules/booking/engine.ts', 75, 141)
 pathlib.Path('appA.md').write_text(out, encoding='utf-8')
 PY
 build kt1.md ../../KT1_SMART_RESTAURANT.docx --kt1

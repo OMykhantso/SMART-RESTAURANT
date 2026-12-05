@@ -186,10 +186,11 @@ function label(x, y, text, opts = {}) {
 }
 function drawArch() {
   defs();
-  const W = 1292, H = 666;
+  const W = 1292, H = 800;
   const blue = ['#dbe6f7', '#3b5b92'], green = ['#e1efdb', '#4b7d43'], purple = ['#ebe3f6', '#6c5394'], amber = ['#fff3cf', '#b08a2c'], grey = ['#f2f2f2', '#8a8a8a'];
   box(16, 96, 262, 168, 'Web-застосунок', ['React 19 · Vite', 'гість, офіціант,', 'кухня, адміністратор', 'nginx · HTTPS'], blue);
   box(16, 420, 262, 168, 'Mobile-застосунок', ['React Native · Expo 57', 'гість + доставка, курʼєр,', 'зал, кухня, адмін', 'камера QR, сповіщення'], blue);
+  box(16, 664, 262, 126, 'Telegram-бот', ['grammY · Node.js', 'меню, кошик, доставка,', 'оплата, сповіщення'], blue);
   box(356, 14, 560, 636, '', [], ['#fafafa', '#9a9a9a'], { dash: '9 7', rx: 16, layer: layers.back });
   el(layers.back, 'text', { x: 376, y: 44, 'font-size': 18, 'font-weight': 700, 'font-style': 'italic', fill: '#555' }, 'Backend · Node.js 22 · Express 5 · Docker');
   box(386, 62, 500, 186, 'Restaurant API · порт 4000', ['REST + Socket.IO · Swagger (59 endpoint)', 'меню, столики, бронювання, check-in,', 'замовлення в залі, оплата, відгуки,', 'kitchen display, аналітика, користувачі', 'фон: автоскасування, no-show'], green);
@@ -213,6 +214,10 @@ function drawArch() {
   arrow([[886, 454], [1012, 454]], { both: true });
   label(950, 477, 'SQL', { size: 14.5 });
   arrow([[886, 568], [1012, 568]]);
+  // Telegram-бот: вхід і меню — Restaurant API, доставка й оплата — Delivery API
+  arrow([[278, 712], [336, 712], [336, 244], [386, 244]], { both: true });
+  arrow([[278, 748], [348, 748], [348, 598], [386, 598]], { both: true });
+  label(306, 698, 'REST', { size: 14.5 });
   arrow([[886, 92], [1284, 92], [1284, 540], [1274, 540]]);
   svg.appendChild(layers.labels);
   return [W, H];
