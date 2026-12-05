@@ -38,9 +38,7 @@ export class SmartRestaurantApi {
   }
 
   dishes(categoryId: number) {
-    return this.call<
-      Array<{ id: number; name: string; description: string; price: number; isAvailable: boolean; weightGrams: number | null }>
-    >('restaurant', 'GET', `/dishes?categoryId=${categoryId}`);
+    return this.call<DishDto[]>('restaurant', 'GET', `/dishes?categoryId=${categoryId}`);
   }
 
   dish(id: number) {
@@ -206,6 +204,24 @@ export class SmartRestaurantApi {
   }
 }
 
+export interface DishDto {
+  id: number;
+  name: string;
+  description: string;
+  price: number;
+  imageUrl: string | null;
+  weightGrams: number | null;
+  calories: number | null;
+  prepTimeMin: number;
+  isAvailable: boolean;
+  isVegetarian: boolean;
+  isSpicy: boolean;
+  isChefChoice: boolean;
+  isHit: boolean;
+  avgRating: number | null;
+  reviewsCount: number;
+}
+
 export interface CardInput {
   number: string;
   expMonth: number;
@@ -231,6 +247,6 @@ export interface OrderDto {
   total: number;
   etaMinutes: number | null;
   items: Array<{ name: string; quantity: number }>;
-  delivery: { addressLine: string; zone: { name: string }; courier: { name: string } | null; etaAt: string | null } | null;
+  delivery: { addressLine: string; phone: string; zone: { name: string }; courier: { name: string } | null; etaAt: string | null } | null;
   actions?: { canCancel?: boolean };
 }

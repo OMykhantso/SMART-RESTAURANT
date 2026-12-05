@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { Bot, GrammyError, InlineKeyboard, Keyboard, type Context } from 'grammy';
-import { ApiError, type SmartRestaurantApi, type TgUser } from './api.js';
+import { ADMIN_BUTTON, registerAdmin, type AdminConfig } from './admin.js';
+import { ApiError, type DishDto, type SmartRestaurantApi, type TgUser } from './api.js';
 import { addToCart, cartCount, cartTotal, decrease, toOrderItems } from './cart.js';
-import { cartText, esc, FINAL_STATUSES, money, normalizePhone, orderText, parseCard, STATUS_EMOJI } from './format.js';
+import { cartText, dishCaption, esc, FINAL_STATUSES, money, normalizePhone, orderText, parseCard, STATUS_EMOJI } from './format.js';
 import type { Store, UserState } from './store.js';
 
 const BTN = {
@@ -15,8 +16,26 @@ const BTN = {
 const mainKeyboard = new Keyboard().text(BTN.menu).text(BTN.cart).row().text(BTN.orders).text(BTN.info).resized();
 const HTML = { parse_mode: 'HTML' as const };
 
-export function createBot(token: string, api: SmartRestaurantApi, store: Store, botConfig?: ConstructorParameters<typeof Bot>[1]) {
+export function createBot(
+  token: string,
+  api: SmartRestaurantApi,
+  store: Store,
+  botConfig?: ConstructorParameters<typeof Bot>[1],
+  admin?: AdminConfig,
+) {
   const bot = new Bot(token, botConfig);
+  const adminKeyboard = new Keyboard()
+    .text(BTN.menu)
+    .text(BTN.cart)
+    .row()
+    .text(BTN.orders)
+    .text(BTN.info)
+    .row()
+    .text(ADMIN_BUTTON)
+    .resized();
+  /** Адміністратори бачать у головному меню ще й кнопку адмінки. */
+  const kbFor = (ctx: Context) => (ctx.from && admin?.ids.has(ctx.from.id) ? adminKeyboard : mainKeyboard);
+  if (admin) registerAdmin(bot, admin);
 
   const tgUser = (ctx: Context): TgUser => ctx.from as TgUser;
   const state = (ctx: Context): UserState => store.user(ctx.from!.id);
@@ -30,7 +49,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       `Вітаємо в <b>SMART RESTAURANT</b>, ${esc(ctx.from?.first_name ?? 'гостю')}! 👋\n\n` +
         'Тут можна переглянути меню, зібрати кошик і замовити доставку додому. ' +
         'Статус замовлення бот надсилатиме сам: прийнято, готується, курʼєр у дорозі, доставлено.',
-      { ...HTML, reply_markup: mainKeyboard },
+      { ...HTML, reply_markup: kbFor(ctx) },
     );
   });
 
@@ -44,6 +63,17 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
 
   // ───────────── меню ─────────────
 
+  /** Показати текст на місці повідомлення з кнопкою: фото-картку не можна перетворити на текст, тож її замінюємо. */
+  async function showText(ctx: Context, text: string, reply_markup: InlineKeyboard, edit: boolean) {
+    const msg = ctx.callbackQuery?.message;
+    if (edit && msg && !('photo' in msg && msg.photo)) {
+      await ctx.editMessageText(text, { ...HTML, reply_markup }).catch(ignoreNotModified);
+      return;
+    }
+    if (edit && msg) await ctx.deleteMessage().catch(() => undefined);
+    await ctx.reply(text, { ...HTML, reply_markup });
+  }
+
   async function showCategories(ctx: Context, edit = false) {
     const cats = (await api.categories()).filter((c) => c.dishesCount > 0);
     const kb = new InlineKeyboard();
@@ -52,9 +82,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       if (i % 2 === 1) kb.row();
     });
     kb.row().text(cartButton(state(ctx)), 'cart');
-    const text = '<b>🍽 Меню</b>\nОберіть категорію:';
-    if (edit) await ctx.editMessageText(text, { ...HTML, reply_markup: kb });
-    else await ctx.reply(text, { ...HTML, reply_markup: kb });
+    await showText(ctx, '<b>🍽 Меню</b>\nОберіть категорію:', kb, edit);
   }
 
   bot.callbackQuery('menu', async (ctx) => {
@@ -62,34 +90,92 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     await showCategories(ctx, true);
   });
 
-  bot.callbackQuery(/^cat:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    await showCategory(ctx, Number(ctx.match[1]));
-  });
+  // ───────────── картки страв з фото ─────────────
 
-  async function showCategory(ctx: Context, categoryId: number) {
-    const dishes = await api.dishes(categoryId);
-    const lines = dishes.map(
-      (d) => `${d.isAvailable ? '•' : '🚫'} <b>${esc(d.name)}</b> — ${money(d.price)}${d.weightGrams ? `, ${d.weightGrams} г` : ''}`,
-    );
+  function dishKeyboard(u: UserState, d: DishDto, categoryId: number, index: number, total: number) {
     const kb = new InlineKeyboard();
-    for (const d of dishes.filter((x) => x.isAvailable)) kb.text(`➕ ${d.name}`, `add:${d.id}:${categoryId}`).row();
-    kb.text('⬅️ Категорії', 'menu').text(cartButton(state(ctx)), 'cart');
-    await ctx.editMessageText(lines.join('\n') + '\n\nНатисніть на страву, щоб додати її в кошик.', { ...HTML, reply_markup: kb });
+    if (total > 1) {
+      kb.text('◀️', `dc:${categoryId}:${(index - 1 + total) % total}`)
+        .text(`${index + 1} / ${total}`, 'noop')
+        .text('▶️', `dc:${categoryId}:${(index + 1) % total}`)
+        .row();
+    }
+    const qty = u.cart.find((l) => l.dishId === d.id)?.quantity ?? 0;
+    if (d.isAvailable) {
+      if (qty) {
+        kb.text('➖', `dm:${d.id}:${categoryId}:${index}`).text(`${qty} шт.`, 'noop').text('➕', `dp:${d.id}:${categoryId}:${index}`).row();
+      } else {
+        kb.text(`➕ Додати · ${money(d.price)}`, `dp:${d.id}:${categoryId}:${index}`).row();
+      }
+    }
+    kb.text('⬅️ Категорії', 'menu').text(cartButton(u), 'cart');
+    return kb;
   }
 
-  bot.callbackQuery(/^add:(\d+):(\d+)$/, async (ctx) => {
-    const dish = await api.dish(Number(ctx.match[1]));
-    if (!dish.isAvailable) {
-      await ctx.answerCallbackQuery({ text: 'Ця страва зараз недоступна', show_alert: true });
+  async function showDish(ctx: Context, categoryId: number, index: number, mode: 'new' | 'edit' | 'buttons') {
+    const dishes = await api.dishes(categoryId);
+    if (!dishes.length) return showCategories(ctx, true);
+    const i = Math.min(Math.max(index, 0), dishes.length - 1);
+    const d = dishes[i];
+    const u = state(ctx);
+    const qty = u.cart.find((l) => l.dishId === d.id)?.quantity ?? 0;
+    const caption = dishCaption(d, i, dishes.length, qty);
+    const reply_markup = dishKeyboard(u, d, categoryId, i, dishes.length);
+    if (mode === 'buttons') {
+      await ctx.editMessageCaption({ caption, ...HTML, reply_markup }).catch(ignoreNotModified);
       return;
     }
+    if (mode === 'edit' && d.imageUrl) {
+      try {
+        await ctx.editMessageMedia({ type: 'photo', media: d.imageUrl, caption, ...HTML }, { reply_markup });
+        return;
+      } catch (e) {
+        if (isNotModified(e)) return;
+        /* фото не завантажилось — надішлемо картку заново нижче */
+      }
+    }
+    if (ctx.callbackQuery?.message) await ctx.deleteMessage().catch(() => undefined);
+    if (d.imageUrl) {
+      try {
+        await ctx.replyWithPhoto(d.imageUrl, { caption, ...HTML, reply_markup });
+        return;
+      } catch (e) {
+        console.error(`Фото страви ${d.id} не надіслано:`, e instanceof Error ? e.message : e);
+      }
+    }
+    await ctx.reply(caption, { ...HTML, reply_markup });
+  }
+
+  bot.callbackQuery(/^cat:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await showDish(ctx, Number(ctx.match[1]), 0, 'new');
+  });
+
+  bot.callbackQuery(/^dc:(\d+):(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const msg = ctx.callbackQuery.message;
+    await showDish(ctx, Number(ctx.match[1]), Number(ctx.match[2]), msg && 'photo' in msg && msg.photo ? 'edit' : 'new');
+  });
+
+  bot.callbackQuery(/^d(p|m):(\d+):(\d+):(\d+)$/, async (ctx) => {
     const u = state(ctx);
-    addToCart(u.cart, dish);
+    const dishId = Number(ctx.match[2]);
+    if (ctx.match[1] === 'p') {
+      const dish = await api.dish(dishId);
+      if (!dish.isAvailable) {
+        await ctx.answerCallbackQuery({ text: 'Ця страва зараз недоступна', show_alert: true });
+        return;
+      }
+      addToCart(u.cart, dish);
+      await ctx.answerCallbackQuery({ text: `Додано: ${dish.name}` });
+    } else {
+      u.cart = decrease(u.cart, dishId);
+      await ctx.answerCallbackQuery();
+    }
     store.save();
-    await ctx.answerCallbackQuery({ text: `Додано: ${dish.name}` });
-    // оновлюємо лічильник кошика на кнопці
-    await showCategory(ctx, Number(ctx.match[2])).catch(ignoreNotModified);
+    const msg = ctx.callbackQuery.message;
+    const isPhoto = Boolean(msg && 'photo' in msg && msg.photo);
+    await showDish(ctx, Number(ctx.match[3]), Number(ctx.match[4]), isPhoto ? 'buttons' : 'new');
   });
 
   // ───────────── кошик ─────────────
@@ -104,9 +190,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
 
   async function showCart(ctx: Context, edit = false) {
     const u = state(ctx);
-    const opts = { ...HTML, reply_markup: cartKeyboard(u) };
-    if (edit) await ctx.editMessageText(cartText(u.cart), opts).catch(ignoreNotModified);
-    else await ctx.reply(cartText(u.cart), opts);
+    await showText(ctx, cartText(u.cart), cartKeyboard(u), edit);
   }
 
   bot.callbackQuery('cart', async (ctx) => {
@@ -248,7 +332,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       kb.text('💳 Карткою онлайн', 'confirm:CARD').text('💵 Готівкою курʼєру', 'confirm:CASH').row();
     } else lines.push('', `⚠️ ${esc(q.reason ?? 'Замовлення зараз неможливе')}`, 'Додайте страви в кошику або змініть район.');
     kb.text('🛒 Змінити кошик', 'cart').text('❌ Скасувати', 'abort');
-    await ctx.reply('Майже готово 👌', { reply_markup: mainKeyboard });
+    await ctx.reply('Майже готово 👌', { reply_markup: kbFor(ctx) });
     await ctx.reply(lines.join('\n'), { ...HTML, reply_markup: kb });
   }
 
@@ -275,7 +359,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       await ctx.reply(
         `🎉 <b>Замовлення №${order.id} прийнято!</b>\nДо сплати ${money(order.total)} готівкою курʼєру.\n\n` +
           'Кухня вже бачить ваше замовлення. Я напишу, коли статус зміниться.',
-        { ...HTML, reply_markup: mainKeyboard },
+        { ...HTML, reply_markup: kbFor(ctx) },
       );
       return;
     }
@@ -361,7 +445,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     await ctx.reply(
       `✅ <b>Оплачено ${money(p.amount)}</b> карткою ${esc(p.cardBrand ?? '')} •••• ${esc(p.cardLast4 ?? '')}\n\n` +
         `🎉 Замовлення №${orderId} передано на кухню. Я напишу, коли статус зміниться.`,
-      { ...HTML, reply_markup: mainKeyboard },
+      { ...HTML, reply_markup: kbFor(ctx) },
     );
   }
 
@@ -380,11 +464,11 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       await api.cancel(tgUser(ctx), orderId).catch(() => undefined);
       delete u.tracked[String(orderId)];
       store.save();
-      await ctx.reply(`Замовлення №${orderId} скасовано, оплату не списано.`, { reply_markup: mainKeyboard });
+      await ctx.reply(`Замовлення №${orderId} скасовано, оплату не списано.`, { reply_markup: kbFor(ctx) });
       return;
     }
     store.save();
-    await ctx.reply('Оформлення скасовано. Кошик збережено.', { reply_markup: mainKeyboard });
+    await ctx.reply('Оформлення скасовано. Кошик збережено.', { reply_markup: kbFor(ctx) });
   }
 
   // текстові відповіді на кроках оформлення
@@ -393,7 +477,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     const c = u.checkout;
     const text = ctx.message.text.trim();
     if (!c) {
-      await ctx.reply('Скористайтеся кнопками меню 👇', { reply_markup: mainKeyboard });
+      await ctx.reply('Скористайтеся кнопками меню 👇', { reply_markup: kbFor(ctx) });
       return;
     }
     switch (c.step) {
@@ -441,7 +525,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
   async function showOrders(ctx: Context) {
     const list = await api.myOrders(tgUser(ctx));
     if (!list.length) {
-      await ctx.reply('У вас ще немає замовлень. Почніть з меню 🍽', { reply_markup: mainKeyboard });
+      await ctx.reply('У вас ще немає замовлень. Почніть з меню 🍽', { reply_markup: kbFor(ctx) });
       return;
     }
     const u = state(ctx);
