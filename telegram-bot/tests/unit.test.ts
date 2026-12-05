@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addToCart, cartCount, cartTotal, decrease, MAX_QTY, toOrderItems } from '../src/cart.js';
-import { cartText, esc, money, normalizePhone, orderText } from '../src/format.js';
+import { cartText, esc, money, normalizePhone, orderText, parseCard } from '../src/format.js';
 import type { CartLine } from '../src/store.js';
 
 describe('кошик', () => {
@@ -38,6 +38,13 @@ describe('форматування', () => {
     expect(normalizePhone('0671234567')).toBe('+380671234567');
     expect(normalizePhone('671234567')).toBe('+380671234567');
     expect(normalizePhone('12345')).toBeNull();
+  });
+
+  it('розбирає дані картки з одного повідомлення', () => {
+    expect(parseCard('4242 4242 4242 4242 12/29 123')).toEqual({ number: '4242424242424242', expMonth: 12, expYear: 2029, cvc: '123' });
+    expect(parseCard('4242-4242-4242-4242 1/2031 1234')).toEqual({ number: '4242424242424242', expMonth: 1, expYear: 2031, cvc: '1234' });
+    expect(parseCard('4242 4242 4242 4242 13/29 123')).toBeNull();
+    expect(parseCard('привіт')).toBeNull();
   });
 
   it('екранує HTML у назвах', () => {

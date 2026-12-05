@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import { Bot, GrammyError, InlineKeyboard, Keyboard, type Context } from 'grammy';
 import { ApiError, type SmartRestaurantApi, type TgUser } from './api.js';
 import { addToCart, cartCount, cartTotal, decrease, toOrderItems } from './cart.js';
-import { cartText, esc, FINAL_STATUSES, money, normalizePhone, orderText, STATUS_EMOJI } from './format.js';
+import { cartText, esc, FINAL_STATUSES, money, normalizePhone, orderText, parseCard, STATUS_EMOJI } from './format.js';
 import type { Store, UserState } from './store.js';
 
 const BTN = {
@@ -234,7 +235,7 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       '',
       `Страви: ${money(q.subtotal)}`,
       `Доставка: ${q.fee === 0 ? 'безкоштовно 🎁' : money(q.fee)}`,
-      `<b>До сплати: ${money(q.total)}</b> — готівкою курʼєру`,
+      `<b>До сплати: ${money(q.total)}</b>`,
       '',
       `📍 ${esc(c.zoneName!)}, ${esc(address)}`,
       `📞 ${c.phone}`,
@@ -242,16 +243,19 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
     ];
     if (q.missingToFree && q.fee > 0) lines.push(`💡 Ще ${money(q.missingToFree)} — і доставка безкоштовна`);
     const kb = new InlineKeyboard();
-    if (q.canOrder) kb.text('✅ Підтвердити замовлення', 'confirm').row();
-    else lines.push('', `⚠️ ${esc(q.reason ?? 'Замовлення зараз неможливе')}`, 'Додайте страви в кошику або змініть район.');
+    if (q.canOrder) {
+      lines.push('', 'Як оплатите?');
+      kb.text('💳 Карткою онлайн', 'confirm:CARD').text('💵 Готівкою курʼєру', 'confirm:CASH').row();
+    } else lines.push('', `⚠️ ${esc(q.reason ?? 'Замовлення зараз неможливе')}`, 'Додайте страви в кошику або змініть район.');
     kb.text('🛒 Змінити кошик', 'cart').text('❌ Скасувати', 'abort');
     await ctx.reply('Майже готово 👌', { reply_markup: mainKeyboard });
     await ctx.reply(lines.join('\n'), { ...HTML, reply_markup: kb });
   }
 
-  bot.callbackQuery('confirm', async (ctx) => {
+  bot.callbackQuery(/^confirm:(CASH|CARD)$/, async (ctx) => {
     const u = state(ctx);
     const c = u.checkout;
+    const method = ctx.match[1] as 'CASH' | 'CARD';
     if (c?.step !== 'confirm' || !u.cart.length) return ctx.answerCallbackQuery({ text: 'Немає замовлення для підтвердження' });
     await ctx.answerCallbackQuery();
     const order = await api.createDeliveryOrder(tgUser(ctx), {
@@ -259,20 +263,107 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
       address: { zoneId: c.zoneId, street: c.street, house: c.house, ...(c.apartment ? { apartment: c.apartment } : {}) },
       recipientName: ctx.from?.first_name,
       phone: c.phone,
-      paymentMethod: 'CASH',
+      paymentMethod: method,
       notes: 'Замовлення з Telegram-бота',
     });
     u.cart = [];
-    u.checkout = undefined;
     u.tracked[String(order.id)] = order.status;
-    store.save();
     await ctx.editMessageReplyMarkup().catch(() => undefined);
+    if (method === 'CASH') {
+      u.checkout = undefined;
+      store.save();
+      await ctx.reply(
+        `🎉 <b>Замовлення №${order.id} прийнято!</b>\nДо сплати ${money(order.total)} готівкою курʼєру.\n\n` +
+          'Кухня вже бачить ваше замовлення. Я напишу, коли статус зміниться.',
+        { ...HTML, reply_markup: mainKeyboard },
+      );
+      return;
+    }
+    // картка: замовлення чекає на оплату (сервер скасує його, якщо не оплатити за 15 хв)
+    u.checkout = { step: 'card', orderId: order.id };
+    store.save();
+    await askCard(ctx, order.id, order.total);
+  });
+
+  async function askCard(ctx: Context, orderId: number, total?: number) {
     await ctx.reply(
-      `🎉 <b>Замовлення №${order.id} прийнято!</b>\nДо сплати ${money(order.total)} готівкою курʼєру.\n\n` +
-        'Кухня вже бачить ваше замовлення. Я напишу, коли статус зміниться.',
+      [
+        `💳 <b>Оплата замовлення №${orderId}</b>${total ? ` — ${money(total)}` : ''}`,
+        '',
+        'Надішліть дані картки одним повідомленням:',
+        '<code>4242 4242 4242 4242 12/29 123</code>',
+        '(номер, термін дії ММ/РР, CVC). Повідомлення з карткою я одразу видалю з чату.',
+        '',
+        '🧪 <b>Тестовий режим (sandbox)</b> — справжні картки не вводьте. Тестові картки:',
+        '• <code>4242 4242 4242 4242</code> — успішна оплата',
+        '• <code>4000 0000 0000 3220</code> — з кодом 3-D Secure (123456)',
+        '• <code>4000 0000 0000 0002</code> — відмова банку',
+      ].join('\n'),
+      { ...HTML, reply_markup: new InlineKeyboard().text('❌ Скасувати замовлення', 'abort') },
+    );
+  }
+
+  async function payCard(ctx: Context, u: UserState, raw: string) {
+    const c = u.checkout!;
+    // дані картки не лишаємо в історії чату
+    await ctx.deleteMessage().catch(() => undefined);
+    const card = parseCard(raw);
+    if (!card) {
+      await ctx.reply('Не вдалося розпізнати картку. Формат: <code>4242 4242 4242 4242 12/29 123</code>', HTML);
+      return;
+    }
+    try {
+      // новий ключ для кожної спроби: повтор того самого запиту не створить другого платежу
+      const res = await api.payByCard(tgUser(ctx), c.orderId!, card, `tg-${c.orderId}-${crypto.randomUUID()}`);
+      if (res.requiresAction) {
+        c.step = 'otp';
+        c.paymentId = res.payment.id;
+        store.save();
+        await ctx.reply('🔐 Банк просить підтвердити платіж. Введіть код 3-D Secure (у тестовому режимі — 123456):');
+        return;
+      }
+      await paid(ctx, u, res.order.id, res.payment);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 402 || e.status === 422)) {
+        await ctx.reply(`❌ ${e.message}. Спробуйте іншу картку.`);
+        return;
+      }
+      throw e;
+    }
+  }
+
+  async function confirmOtp(ctx: Context, u: UserState, otp: string) {
+    const c = u.checkout!;
+    try {
+      const res = await api.confirm3ds(tgUser(ctx), c.paymentId!, otp);
+      await paid(ctx, u, res.order.id, res.payment);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 402 || e.status === 400)) {
+        c.step = 'card';
+        c.paymentId = undefined;
+        store.save();
+        await ctx.reply(`❌ ${e.message}. Надішліть дані картки ще раз.`);
+        return;
+      }
+      throw e;
+    }
+  }
+
+  async function paid(
+    ctx: Context,
+    u: UserState,
+    orderId: number,
+    p: { amount: number; cardBrand: string | null; cardLast4: string | null },
+  ) {
+    u.checkout = undefined;
+    u.tracked[String(orderId)] = 'CONFIRMED';
+    store.save();
+    await ctx.reply(
+      `✅ <b>Оплачено ${money(p.amount)}</b> карткою ${esc(p.cardBrand ?? '')} •••• ${esc(p.cardLast4 ?? '')}\n\n` +
+        `🎉 Замовлення №${orderId} передано на кухню. Я напишу, коли статус зміниться.`,
       { ...HTML, reply_markup: mainKeyboard },
     );
-  });
+  }
 
   bot.callbackQuery('abort', async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -281,7 +372,17 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
   bot.hears('❌ Скасувати', (ctx) => abortCheckout(ctx));
 
   async function abortCheckout(ctx: Context) {
-    state(ctx).checkout = undefined;
+    const u = state(ctx);
+    const orderId = u.checkout?.orderId;
+    u.checkout = undefined;
+    if (orderId) {
+      // замовлення вже створене й чекає на оплату — скасовуємо його на сервері
+      await api.cancel(tgUser(ctx), orderId).catch(() => undefined);
+      delete u.tracked[String(orderId)];
+      store.save();
+      await ctx.reply(`Замовлення №${orderId} скасовано, оплату не списано.`, { reply_markup: mainKeyboard });
+      return;
+    }
     store.save();
     await ctx.reply('Оформлення скасовано. Кошик збережено.', { reply_markup: mainKeyboard });
   }
@@ -324,7 +425,13 @@ export function createBot(token: string, api: SmartRestaurantApi, store: Store, 
         await setPhone(ctx, u, text);
         return;
       case 'confirm':
-        await ctx.reply('Підтвердьте або скасуйте замовлення кнопками вище.');
+        await ctx.reply('Оберіть спосіб оплати кнопками вище або скасуйте замовлення.');
+        return;
+      case 'card':
+        await payCard(ctx, u, text);
+        return;
+      case 'otp':
+        await confirmOtp(ctx, u, text);
         return;
     }
   });

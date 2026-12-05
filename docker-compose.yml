@@ -68,6 +68,25 @@ services:
       start_period: 20s
       retries: 5
 
+  # Telegram-бот — ще один клієнт обох систем (меню, кошик, доставка, оплата, сповіщення).
+  # Запуск разом зі стеком: BOT_TOKEN=... docker compose --profile bot up -d --build
+  bot:
+    build: ./telegram-bot
+    restart: unless-stopped
+    profiles: ['bot']
+    depends_on:
+      backend:
+        condition: service_healthy
+      delivery:
+        condition: service_healthy
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      RESTAURANT_API_URL: http://backend:4000/api
+      DELIVERY_API_URL: http://delivery:4100/api
+      POLL_INTERVAL_SEC: 20
+    volumes:
+      - botdata:/app/data
+
   web:
     build: ./web
     restart: unless-stopped
@@ -84,5 +103,6 @@ services:
       - ./certs:/etc/nginx/certs
 
 volumes:
+  botdata:
   pgdata:
   uploads:

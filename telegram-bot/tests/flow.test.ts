@@ -145,9 +145,9 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
       } as any,
     });
     expect(texts(summary)).toContain('До сплати');
-    expect(buttons(summary).some((b) => b.callback_data === 'confirm')).toBe(true);
+    expect(buttons(summary).some((b) => b.callback_data === 'confirm:CARD')).toBe(true);
 
-    const done = await press('confirm');
+    const done = await press('confirm:CASH');
     const m = texts(done).match(/Замовлення №(\d+) прийнято/);
     expect(m).not.toBeNull();
     orderId = Number(m![1]);
@@ -187,5 +187,61 @@ describe.skipIf(!up)('Telegram-бот: повний цикл доставки н
     store.user(USER.id).accessToken = 'broken';
     const list = await text('📦 Мої замовлення');
     expect(texts(list)).toContain('Ваші замовлення');
+  });
+
+  it('оплачує доставку карткою: відмова банку, потім 3-D Secure', async () => {
+    // новий кошик і швидке оформлення тим самим шляхом
+    const menu = await text('🍽 Меню');
+    const dishes = await press(buttons(menu).find((b) => b.callback_data.startsWith('cat:'))!.callback_data);
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('add:'))!;
+    for (let i = 0; i < 4; i++) await press(add.callback_data);
+    await press('checkout');
+    await send({
+      message: { message_id: ++msgId, date: 0, chat: CHAT, from: USER, location: { latitude: 50.433, longitude: 30.537 } } as any,
+    });
+    await text('вул. Хрещатик');
+    await text('22');
+    await text('5');
+    await text('+380 67 123 45 67');
+
+    const askCard = await press('confirm:CARD');
+    const m = texts(askCard).match(/Оплата замовлення №(\d+)/);
+    expect(m).not.toBeNull();
+    const id = Number(m![1]);
+    expect(store.user(USER.id).tracked[String(id)]).toBe('NEW');
+
+    // повідомлення з карткою бот видаляє з чату
+    const declined = await text('4000 0000 0000 0002 12/29 123');
+    expect(declined.some((c) => c.method === 'deleteMessage')).toBe(true);
+    expect(texts(declined)).toContain('Банк відхилив');
+
+    expect(texts(await text('4000 0000 0000 3220 12/29 123'))).toContain('3-D Secure');
+    expect(texts(await text('000000'))).toContain('Невірний код');
+    await text('4000 0000 0000 3220 12/29 123');
+    const ok = await text('123456');
+    expect(texts(ok)).toContain('Оплачено');
+    expect(texts(ok)).toContain('3220');
+    expect(store.user(USER.id).tracked[String(id)]).toBe('CONFIRMED');
+
+    // на сервері замовлення оплачене й пішло на кухню
+    const order = await api.order(USER, id);
+    expect(order.status).toBe('CONFIRMED');
+  });
+
+  it('скасовує неоплачене замовлення, якщо клієнт передумав', async () => {
+    const menu = await text('🍽 Меню');
+    const dishes = await press(buttons(menu).find((b) => b.callback_data.startsWith('cat:'))!.callback_data);
+    const add = buttons(dishes).find((b) => b.callback_data.startsWith('add:'))!;
+    for (let i = 0; i < 4; i++) await press(add.callback_data);
+    await press('checkout');
+    await press('zone:1');
+    await text('вул. Липська');
+    await text('3');
+    await press('skip_apt');
+    await text('0671234567');
+    const askCard = await press('confirm:CARD');
+    const id = Number(texts(askCard).match(/Оплата замовлення №(\d+)/)![1]);
+    expect(texts(await press('abort'))).toContain(`Замовлення №${id} скасовано`);
+    expect((await api.order(USER, id)).status).toBe('CANCELLED');
   });
 });

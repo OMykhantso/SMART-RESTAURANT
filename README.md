@@ -138,7 +138,7 @@ npx expo start
 
 ## Telegram-бот
 
-Ще один клієнт тих самих систем: меню, кошик, доставка з геолокацією та сповіщення про статус у Telegram. Замовлення з бота одразу зʼявляється на kitchen display, а курʼєр бере його в мобільному застосунку.
+Ще один клієнт тих самих систем: меню, кошик, доставка з геолокацією, оплата карткою (sandbox, 3-D Secure) та сповіщення про статус у Telegram. Замовлення з бота одразу зʼявляється на kitchen display, а курʼєр бере його в мобільному застосунку.
 
 ```bash
 cd telegram-bot
@@ -147,7 +147,7 @@ cp .env.example .env   # BOT_TOKEN від @BotFather
 npm start              # або з кореня: npm run bot
 ```
 
-Детальніше — у [telegram-bot/README.md](telegram-bot/README.md).
+У Docker разом з усім стеком: `BOT_TOKEN=... docker compose --profile bot up -d --build`. Детальніше — у [telegram-bot/README.md](telegram-bot/README.md).
 
 ## Тестові облікові записи
 

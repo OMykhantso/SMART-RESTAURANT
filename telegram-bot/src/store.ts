@@ -10,7 +10,7 @@ export interface CartLine {
 }
 
 /** Кроки оформлення доставки. */
-export type CheckoutStep = 'zone' | 'street' | 'house' | 'apartment' | 'phone' | 'confirm';
+export type CheckoutStep = 'zone' | 'street' | 'house' | 'apartment' | 'phone' | 'confirm' | 'card' | 'otp';
 
 export interface Checkout {
   step: CheckoutStep;
@@ -20,6 +20,9 @@ export interface Checkout {
   house?: string;
   apartment?: string;
   phone?: string;
+  /** Замовлення, яке очікує онлайн-оплати карткою, і платіж, що чекає на код 3-D Secure. */
+  orderId?: number;
+  paymentId?: number;
 }
 
 /** Усе, що бот памʼятає про одного користувача Telegram. */

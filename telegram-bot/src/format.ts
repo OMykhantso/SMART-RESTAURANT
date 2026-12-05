@@ -67,3 +67,18 @@ export function orderText(o: OrderView): string {
   }
   return parts.join('\n');
 }
+
+/**
+ * «4242 4242 4242 4242 12/29 123» → дані картки для sandbox-шлюзу.
+ * Перевірку алгоритмом Луна, терміну дії й CVC виконує сервер.
+ */
+export function parseCard(raw: string): { number: string; expMonth: number; expYear: number; cvc: string } | null {
+  const m = raw.trim().match(/^([\d\s-]{12,23})\s+(\d{1,2})\s*\/\s*(\d{2}|\d{4})\s+(\d{3,4})$/);
+  if (!m) return null;
+  const number = m[1].replace(/\D/g, '');
+  if (number.length < 12 || number.length > 19) return null;
+  const expMonth = Number(m[2]);
+  if (expMonth < 1 || expMonth > 12) return null;
+  const expYear = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  return { number, expMonth, expYear, cvc: m[4] };
+}

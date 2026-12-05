@@ -90,6 +90,24 @@ export class SmartRestaurantApi {
     return this.authed<{ id: number; status: string; total: number }>(tg, 'delivery', 'POST', '/delivery/orders', body);
   }
 
+  /** Оплата доставки карткою через sandbox-шлюз; ключ ідемпотентності захищає від подвійного списання. */
+  payByCard(tg: TgUser, orderId: number, card: CardInput, idempotencyKey: string) {
+    return this.authed<PayResult>(
+      tg,
+      'delivery',
+      'POST',
+      `/delivery/orders/${orderId}/pay`,
+      { tip: 0, card },
+      {
+        'Idempotency-Key': idempotencyKey,
+      },
+    );
+  }
+
+  confirm3ds(tg: TgUser, paymentId: number, otp: string) {
+    return this.authed<PayResult>(tg, 'delivery', 'POST', `/delivery/payments/${paymentId}/confirm`, { otp });
+  }
+
   myOrders(tg: TgUser, active = false) {
     return this.authed<OrderDto[]>(tg, 'delivery', 'GET', `/delivery/orders/my${active ? '?active=true' : ''}`);
   }
@@ -105,15 +123,15 @@ export class SmartRestaurantApi {
   // ───────────── автентифікація ─────────────
 
   /** Виклик від імені користувача: за потреби реєструє, оновлює токен або входить знову. */
-  async authed<T>(tg: TgUser, base: Base, method: string, path: string, body?: unknown): Promise<T> {
+  async authed<T>(tg: TgUser, base: Base, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
     const u = this.store.user(tg.id);
     if (!u.accessToken) await this.signIn(tg, u);
     try {
-      return await this.call<T>(base, method, path, body, u.accessToken);
+      return await this.call<T>(base, method, path, body, u.accessToken, headers);
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 401) throw e;
       await this.refreshOrSignIn(tg, u);
-      return this.call<T>(base, method, path, body, u.accessToken);
+      return this.call<T>(base, method, path, body, u.accessToken, headers);
     }
   }
 
@@ -161,12 +179,20 @@ export class SmartRestaurantApi {
 
   // ───────────── HTTP ─────────────
 
-  private async call<T>(base: Base, method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  private async call<T>(
+    base: Base,
+    method: string,
+    path: string,
+    body?: unknown,
+    token?: string,
+    extraHeaders?: Record<string, string>,
+  ): Promise<T> {
     const res = await this.fetchImpl(`${this.urls[base]}${path}`, {
       method,
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...extraHeaders,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -178,6 +204,19 @@ export class SmartRestaurantApi {
     }
     return json as T;
   }
+}
+
+export interface CardInput {
+  number: string;
+  expMonth: number;
+  expYear: number;
+  cvc: string;
+}
+
+export interface PayResult {
+  requiresAction: boolean;
+  payment: { id: number; status: string; cardBrand: string | null; cardLast4: string | null; amount: number };
+  order: OrderDto;
 }
 
 interface Tokens {
