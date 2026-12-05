@@ -1,0 +1,69 @@
+import { cartTotal } from './cart.js';
+import type { CartLine } from './store.js';
+
+/** Копійки → «1 234 ₴» (або «1 234,50 ₴», якщо є копійки). */
+export function money(kop: number): string {
+  const uah = kop / 100;
+  const text = Number.isInteger(uah)
+    ? uah.toLocaleString('uk-UA')
+    : uah.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${text.replace(/\s/g, ' ')} ₴`;
+}
+
+/** Екранування для parse_mode HTML. */
+export function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Телефон у формат, який приймає Delivery API (+380XXXXXXXXX), або null. */
+export function normalizePhone(raw: string): string | null {
+  let d = raw.replace(/\D/g, '');
+  if (d.length === 10 && d.startsWith('0')) d = `38${d}`;
+  if (d.length === 9) d = `380${d}`;
+  return /^380\d{9}$/.test(d) ? `+${d}` : null;
+}
+
+export const STATUS_EMOJI: Record<string, string> = {
+  NEW: '🕓',
+  CONFIRMED: '✅',
+  PREPARING: '👨‍🍳',
+  READY: '📦',
+  DELIVERING: '🛵',
+  DELIVERED: '🎉',
+  CANCELLED: '❌',
+};
+
+export const FINAL_STATUSES = new Set(['DELIVERED', 'CANCELLED']);
+
+export function cartText(cart: CartLine[]): string {
+  if (cart.length === 0) return '🛒 Кошик порожній. Відкрийте меню й додайте страви.';
+  const lines = cart.map((l) => `• ${esc(l.name)} × ${l.quantity} — ${money(l.price * l.quantity)}`);
+  return ['<b>🛒 Ваш кошик</b>', '', ...lines, '', `Разом: <b>${money(cartTotal(cart))}</b>`].join('\n');
+}
+
+export interface OrderView {
+  id: number;
+  status: string;
+  statusLabel?: string;
+  total: number;
+  etaMinutes?: number | null;
+  items: Array<{ name: string; quantity: number }>;
+  delivery?: { addressLine?: string; zone?: { name: string }; courier?: { name: string } | null; etaAt?: string | null } | null;
+}
+
+export function orderText(o: OrderView): string {
+  const emoji = STATUS_EMOJI[o.status] ?? '•';
+  const parts = [
+    `<b>Замовлення №${o.id}</b>`,
+    `${emoji} ${esc(o.statusLabel ?? o.status)}`,
+    o.items.map((i) => `• ${esc(i.name)} × ${i.quantity}`).join('\n'),
+    `Сума: <b>${money(o.total)}</b>`,
+  ];
+  if (o.delivery?.addressLine) parts.push(`📍 ${esc(o.delivery.addressLine)}`);
+  if (o.delivery?.courier?.name) parts.push(`🛵 Курʼєр: ${esc(o.delivery.courier.name)}`);
+  if (o.delivery?.etaAt && !FINAL_STATUSES.has(o.status)) {
+    const at = new Date(o.delivery.etaAt).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv' });
+    parts.push(`⏱ Орієнтовно о ${at}`);
+  }
+  return parts.join('\n');
+}
